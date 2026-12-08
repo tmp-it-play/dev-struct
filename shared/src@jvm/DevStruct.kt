@@ -333,6 +333,7 @@ class DevStruct(private val scope: CoroutineScope, private val notify: (String, 
             syncAccount()
             val limitedUntil = result.limitedUntil ?: updateLimit
             problem = limitedUntil?.let(::limitMessage)
+                ?: "GitHub 로그인이 만료됐어요. 다시 로그인하세요".takeIf { GitHub.tokenRejected }
             // 한도가 풀리기 전에는 다시 확인하지 않는다
             if (limitedUntil != null) nextScanAt = maxOf(nextScanAt, limitedUntil + 5_000)
             if (isNew && !autoMove) notify("옮길 저장소가 ${moves.size}개 있어요", Page.Repos)

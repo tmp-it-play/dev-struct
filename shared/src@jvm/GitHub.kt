@@ -44,23 +44,28 @@ object GitHub {
     @Volatile var limitedUntil = 0L
         private set
 
+    /** 키체인 토큰을 GitHub가 거절했다(폐기·만료). 다시 로그인하면 풀린다 */
+    @Volatile var tokenRejected = false
+        private set
+
     /** 로그인/로그아웃하면 볼 수 있는 저장소가 달라지므로 기억한 결과를 버린다 */
     fun clearCache() {
         etagCache.clear()
         notFoundUntil.clear()
         limitedUntil = 0
+        tokenRejected = false
     }
 
     /**
      * 2xx면 JSON, 404 등이면 null. 요청 한도를 다 쓰면 [GitHubLimitException]을 던진다.
      * 같은 요청은 ETag로 다시 보내 304를 받는다(304는 한도에서 빠지지 않는다).
      */
-    fun get(path: String): JsonObject? {
+    fun get(path: String, useToken: Boolean = true): JsonObject? {
         val now = System.currentTimeMillis()
         if (now < limitedUntil) throw GitHubLimitException(limitedUntil)
         if ((notFoundUntil[path] ?: 0) > now) return null
         val cached = etagCache[path]
-        val token = GitHubAuth.token()
+        val token = if (useToken) GitHubAuth.token() else null
         val request =
             HttpRequest
                 .newBuilder(URI.create("https://api.github.com/$path"))
@@ -83,7 +88,10 @@ object GitHub {
         val body =
             when {
                 status == 304 && cached != null -> cached.second
-                status in 200..299 -> response.body().also { b -> header("ETag")?.let { etagCache[path] = it to b } }
+                status in 200..299 -> response.body().also { b ->
+                    header("ETag")?.let { etagCache[path] = it to b }
+                    if (token != null) tokenRejected = false
+                }
                 else -> {
                     if (status == 404) notFoundUntil[path] = now + NOT_FOUND_TTL
                     // 401 한 번으로 키체인 토큰을 지우면 재부팅 때마다 로그인이 풀렸다. 지우지 않고 원인만 남긴다
@@ -91,6 +99,11 @@ object GitHub {
                         DevStruct.log(
                             "GitHub 401: $path (토큰 ${if (token != null) "보냄" else "없음"}) ${response.body().take(200)}",
                         )
+                        // 거절된 토큰 때문에 공개 저장소까지 놓치지 않도록 토큰 없이 한 번 더 묻는다
+                        if (token != null) {
+                            tokenRejected = true
+                            return get(path, useToken = false)
+                        }
                     }
                     return null
                 }
